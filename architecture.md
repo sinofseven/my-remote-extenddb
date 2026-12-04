@@ -213,7 +213,7 @@ make secrets \
     TUNNEL_TOKEN_FILE=/absolute/path/to/tunnel_token
 ```
 
-`make prepare` はlingerを有効にし、`user@<UID>.service` の起動を待ってから永続ディレクトリを作成する。Makefile内のPodmanは、`svc-extenddb` に切り替えたあと、そのホームディレクトリから実行する。管理ユーザーのリポジトリをサービスユーザーに公開する必要はない。`make secrets` はファイルの内容を標準入力から渡し、未登録のsecretを `svc-extenddb` のRootless Podmanに登録する。登録済みのsecretはそのまま使用する。
+`make prepare` はlingerを有効にし、`user@<UID>.service` の起動を待ってから永続ディレクトリを作成する。Makefile内のPodmanは、`svc-extenddb` に切り替えたあと、そのホームディレクトリから実行する。管理ユーザーのリポジトリをサービスユーザーに公開する必要はない。`make secrets` は管理ユーザーが読み取ったファイルの内容をパイプで標準入力に渡し、未登録のsecretを `svc-extenddb` のRootless Podmanに登録する。登録済みのsecretはそのまま使用する。
 
 `file` ドライバーはsecretをPodmanのストアにファイルとして保存する。保存時に暗号化しないため、ストアはユーザー分離とアクセス権限で保護し、復元用の元ファイルは暗号化して保管する。
 
@@ -731,8 +731,11 @@ prepare:
 	$(podman) unshare mkdir -p -m 0700 $(base)/data/config $(base)/data/sqlite
 	$(podman) unshare chown 65532:65532 $(base)/data/config $(base)/data/sqlite
 
+# Podman 4.9 requires a pipe when reading secret data from stdin.
+secrets rotate-tls: SHELL := /bin/bash
+
 secrets:
-	@set -eu; \
+	@set -euo pipefail; \
 	for file in "$$TLS_CERT" "$$TLS_KEY" "$$TUNNEL_TOKEN_FILE"; do \
 	  case "$$file" in /*) ;; *) printf '%s\n' 'Set TLS_CERT, TLS_KEY and TUNNEL_TOKEN_FILE to absolute paths.' >&2; exit 1;; esac; \
 	  test -f "$$file" && test -r "$$file" && test -s "$$file" || { printf 'Unreadable or empty secret file: %s\n' "$$file" >&2; exit 1; }; \
@@ -740,7 +743,7 @@ secrets:
 	set -- extenddb_tls_cert "$$TLS_CERT" extenddb_tls_key "$$TLS_KEY" extenddb_tunnel_token "$$TUNNEL_TOKEN_FILE"; \
 	while [ "$$#" -gt 0 ]; do \
 	  if ! $(podman) secret inspect "$$1" >/dev/null 2>&1; then \
-	    $(podman) secret create --driver=file "$$1" - < "$$2"; \
+	    cat -- "$$2" | $(podman) secret create --driver=file "$$1" -; \
 	  fi; \
 	  shift 2; \
 	done
@@ -785,7 +788,7 @@ logs:
 	$(podman) logs --tail 100 extenddb-cloudflared
 
 rotate-tls:
-	@set -eu; \
+	@set -euo pipefail; \
 	for file in "$$TLS_CERT" "$$TLS_KEY"; do \
 	  case "$$file" in /*) ;; *) printf '%s\n' 'Set TLS_CERT and TLS_KEY to absolute paths.' >&2; exit 1;; esac; \
 	  test -f "$$file" && test -r "$$file" && test -s "$$file" || { printf 'Unreadable or empty TLS file: %s\n' "$$file" >&2; exit 1; }; \
@@ -802,15 +805,15 @@ rotate-tls:
 	openssl x509 -in "$$work/cert.pem" -noout; \
 	openssl pkey -in "$$work/key.pem" -passin pass: -noout; \
 	restart_attempted=no; \
-	if $(podman) secret create --replace --driver=file extenddb_tls_cert - < "$$TLS_CERT" >/dev/null \
-	    && $(podman) secret create --replace --driver=file extenddb_tls_key - < "$$TLS_KEY" >/dev/null; then \
+	if cat -- "$$TLS_CERT" | $(podman) secret create --replace --driver=file extenddb_tls_cert - >/dev/null \
+	    && cat -- "$$TLS_KEY" | $(podman) secret create --replace --driver=file extenddb_tls_key - >/dev/null; then \
 	  restart_attempted=yes; \
 	  if $(systemctl) restart extenddb-app.service; then exit 0; fi; \
 	fi; \
 	printf '%s\n' 'TLS rotation failed. Restoring the previous secrets.' >&2; \
 	restored=yes; \
-	$(podman) secret create --replace --driver=file extenddb_tls_cert - < "$$work/cert.pem" >/dev/null || restored=no; \
-	$(podman) secret create --replace --driver=file extenddb_tls_key - < "$$work/key.pem" >/dev/null || restored=no; \
+	cat -- "$$work/cert.pem" | $(podman) secret create --replace --driver=file extenddb_tls_cert - >/dev/null || restored=no; \
+	cat -- "$$work/key.pem" | $(podman) secret create --replace --driver=file extenddb_tls_key - >/dev/null || restored=no; \
 	if [ "$$restored" = yes ] && [ "$$restart_attempted" = yes ]; then \
 	  $(systemctl) restart extenddb-app.service || restored=no; \
 	fi; \
