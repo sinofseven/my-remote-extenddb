@@ -90,6 +90,9 @@ init: quadlet/extenddb-app.container
 	  --secret extenddb_tls_key,type=mount,target=/var/lib/extenddb/.extenddb/tls/key.pem,uid=65532,gid=65532,mode=0400 \
 	  $(extenddb_image) init --backend sqlite --bind-addr 0.0.0.0 \
 	  --sqlite-path /var/lib/extenddb-sqlite/extenddb.sqlite
+	sudo sed -i '/^\[server\]$$/,/^\[/s/^# region = "us-east-1"/region = "ap-northeast-1"/' \
+	  $(base)/data/config/extenddb.toml
+	@sudo grep -q '^region = "ap-northeast-1"' $(base)/data/config/extenddb.toml
 
 edit-config:
 	sudoedit $(base)/data/config/extenddb.toml
