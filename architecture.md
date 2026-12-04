@@ -161,7 +161,7 @@ VPSの管理ユーザーで、`make prepare` の後にリポジトリルート�
 make download-origin-ca
 ```
 
-次の関数を管理ユーザーの `~/.config/fish/config.fish` に追加する。内部ホスト名は稼働中のQuadletで `--network-alias` に指定した実際の名前に置き換える。ルートCAをPodman secretとして別途マウントしている場合は、`ca_path` をそのマウント先に変更する。
+次の関数を管理ユーザーの `~/.config/fish/config.fish` に追加する。同じファイルで `set -g EXTENDDB_MANAGE_HOST <内部ホスト名>` を設定する。内部ホスト名には、稼働中のQuadletで `--network-alias` に指定した実際の名前を使う。ルートCAをPodman secretとして別途マウントしている場合は、`ca_path` をそのマウント先に変更する。
 
 ```fish
 function extenddb --description 'Run the ExtendDB CLI in the running container'
@@ -175,14 +175,29 @@ function extenddb --description 'Run the ExtendDB CLI in the running container'
     end
 
     if test "$argv[1]" = manage
-        set -l endpoint https://internal.extenddb.vps.example.com:18443
+        and not contains -- --help $argv
+        and not contains -- -h $argv
+        and not test "$argv[2]" = help
+        if not set -q EXTENDDB_MANAGE_HOST[1]; or test -z "$EXTENDDB_MANAGE_HOST"
+            printf '%s\n' 'Set EXTENDDB_MANAGE_HOST to the deployed Quadlet network alias.' >&2
+            return 2
+        end
+        set -l endpoint "https://$EXTENDDB_MANAGE_HOST:18443"
         set -l ca_path /var/lib/extenddb/origin-ca-ecc.pem
         set -a exec_opts --env EXTENDDB__SERVER__TLS__CERT_PATH=$ca_path
 
-        if set -q EXTENDDB_PASSWORD[1]; and test -n "$EXTENDDB_PASSWORD"
-            set -a sudo_opts --preserve-env=EXTENDDB_PASSWORD
-            set -a exec_opts --env EXTENDDB_PASSWORD
+        if not set -q EXTENDDB_PASSWORD[1]; or test -z "$EXTENDDB_PASSWORD"
+            if not isatty stdin
+                printf '%s\n' 'Set EXTENDDB_PASSWORD for non-interactive use.' >&2
+                return 2
+            end
+            read --silent --function --export --prompt-str 'ExtendDB admin password: ' EXTENDDB_PASSWORD; or return
+            test -n "$EXTENDDB_PASSWORD"; or return 2
+        else
+            set -fx EXTENDDB_PASSWORD "$EXTENDDB_PASSWORD"
         end
+        set -a sudo_opts --preserve-env=EXTENDDB_PASSWORD
+        set -a exec_opts --env EXTENDDB_PASSWORD
 
         set argv manage --config /var/lib/extenddb/extenddb.toml \
             --endpoint $endpoint $argv[2..-1]
@@ -194,14 +209,11 @@ function extenddb --description 'Run the ExtendDB CLI in the running container'
 end
 ```
 
-`manage` に渡すパスワードは、echoを無効にした入力からブロック内の環境変数に設定する。CAの上書きはCLIプロセスにだけ適用する。 [ExtendDB 1.1.0の管理CLI実装](https://github.com/ExtendDB/extenddb/blob/v1.1.0/crates/app/src/manage_http.rs)
+`manage` はパスワードが未設定なら非表示入力を求め、関数内の環境変数として子プロセスに渡す。非対話実行では `EXTENDDB_PASSWORD` をあらかじめ設定する。CAの上書きはCLIプロセスにだけ適用する。 [ExtendDB 1.1.0の管理CLI実装](https://github.com/ExtendDB/extenddb/blob/v1.1.0/crates/app/src/manage_http.rs)
 
 ```fish
 source ~/.config/fish/config.fish
-begin
-    read --silent --local --export --prompt-str 'ExtendDB admin password: ' EXTENDDB_PASSWORD
-    and extenddb manage --user admin list-accounts
-end
+extenddb manage --user admin list-accounts
 ```
 
 ### ファイル構成案
