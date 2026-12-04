@@ -470,7 +470,7 @@ print(client.list_tables())
 
 セクション5で初期化した `data/` と登録済みのsecretを使用する。
 
-Quadlet定義は `quadlet/extenddb-app.network`、`quadlet/extenddb-app.container`、`quadlet/extenddb-cloudflared.container` に置く。`NetworkAlias=` はWorkers VPCの接続先と揃える。以下のサンプルでは `internal.extenddb.vps.example.com` を使う。
+Quadlet定義は `quadlet/extenddb-app.network`、`quadlet/extenddb-app.container`、`quadlet/extenddb-cloudflared.container` に置く。`PodmanArgs=--network-alias=…` はWorkers VPCの接続先と揃える。Ubuntu 24.04標準のPodman 4.9ではQuadletの `NetworkAlias=` が未対応のため、`PodmanArgs=` でPodmanに渡す。以下のサンプルでは `internal.extenddb.vps.example.com` を使う。
 
 ```fish
 make deploy
@@ -501,7 +501,7 @@ Description=ExtendDB (SQLite)
 Image=ghcr.io/luciferous-container-images/extenddb-sqlite-release:1.1.0
 ContainerName=extenddb
 Network=extenddb-app.network
-NetworkAlias=internal.extenddb.vps.example.com
+PodmanArgs=--network-alias=internal.extenddb.vps.example.com
 Volume=/home/svc-extenddb/extenddb/data/config:/var/lib/extenddb
 Volume=/home/svc-extenddb/extenddb/data/sqlite:/var/lib/extenddb-sqlite
 Secret=extenddb_tls_cert,type=mount,target=/var/lib/extenddb/.extenddb/tls/cert.pem,uid=65532,gid=65532,mode=0444
