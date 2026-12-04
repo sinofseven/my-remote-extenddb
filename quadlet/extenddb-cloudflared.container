@@ -1,0 +1,19 @@
+[Unit]
+Description=Cloudflare Tunnel for ExtendDB
+After=extenddb-app.service
+Wants=extenddb-app.service
+
+[Container]
+Image=docker.io/cloudflare/cloudflared:2026.11.2
+ContainerName=extenddb-cloudflared
+Network=extenddb-app.network
+Secret=extenddb_tunnel_token,type=mount,target=tunnel_token,uid=65532,gid=65532,mode=0400
+Exec=tunnel --no-autoupdate run --token-file /run/secrets/tunnel_token
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target

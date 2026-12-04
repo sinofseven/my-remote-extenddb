@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up ExtendDB SQLite and configuration
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/podman unshare /bin/sh /home/svc-extenddb/extenddb/backup.sh

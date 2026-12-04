@@ -1,0 +1,20 @@
+[Unit]
+Description=ExtendDB (SQLite)
+
+[Container]
+Image=ghcr.io/luciferous-container-images/extenddb-sqlite-release:1.1.0
+ContainerName=extenddb
+Network=extenddb-app.network
+NetworkAlias=internal.extenddb.kagoya.luciferous.app
+Volume=/home/svc-extenddb/extenddb/data/config:/var/lib/extenddb
+Volume=/home/svc-extenddb/extenddb/data/sqlite:/var/lib/extenddb-sqlite
+Secret=extenddb_tls_cert,type=mount,target=/var/lib/extenddb/.extenddb/tls/cert.pem,uid=65532,gid=65532,mode=0444
+Secret=extenddb_tls_key,type=mount,target=/var/lib/extenddb/.extenddb/tls/key.pem,uid=65532,gid=65532,mode=0400
+
+[Service]
+Restart=always
+RestartSec=5s
+TimeoutStartSec=180
+
+[Install]
+WantedBy=default.target
