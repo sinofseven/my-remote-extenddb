@@ -27,7 +27,7 @@ help:
 	  'make deploy         Install Quadlet units and start or restart services' \
 	  'make status         Check service and container status' \
 	  'make stop           Stop both services' \
-	  'make restart        Restart both services' \
+	  'make restart        Reload installed Quadlet definitions and restart both services' \
 	  'make logs           Show recent logs from both containers' \
 	  'make rotate-tls     Replace the Origin CA pair from TLS_CERT and TLS_KEY, then restart ExtendDB' \
 	  'make backup-enable  Install the backup job, run it once, and enable its timer' \
@@ -94,6 +94,7 @@ stop:
 	$(systemctl) stop $(services)
 
 restart:
+	$(systemctl) daemon-reload
 	$(systemctl) restart $(services)
 
 logs:

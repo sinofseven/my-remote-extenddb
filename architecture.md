@@ -672,7 +672,7 @@ VPSの管理ユーザーが、リポジトリルートから `make` でExtendDB�
 4. `make deploy` を実行する。TOML、SQLite、3つのsecretの存在を確認してから、`quadlet/` のコンテナ定義とネットワーク定義を `/etc/containers/systemd/users/<UID>/` に配置する。systemdに定義を再読み込みさせ、ExtendDBとcloudflaredを起動する。同じコマンドを再デプロイ時に使うと、稼働中の両サービスが再起動する。
 5. `make backup-enable` を実行する。バックアップスクリプトとユーザーunitをVPSに配置し、SQLiteとTOMLを同じ世代に保存するジョブを一度実行する。初回ジョブに成功したら定期タイマーを有効にする。
 
-各ステップでエラーが出た場合は、その原因を解消してから次へ進む。`make help` はコマンド一覧を表示し、`make status` と `make logs` は起動状態やログを確認する。`make backup` は定期タイマーと同じジョブをその場で実行し、`make stop` は両サービスを停止し、`make restart` は配置済みの定義で両サービスを起動する。稼働中なら再起動する。バックアップタイマーはサービスの停止中も有効。
+各ステップでエラーが出た場合は、その原因を解消してから次へ進む。`make help` はコマンド一覧を表示し、`make status` と `make logs` は起動状態やログを確認する。`make backup` は定期タイマーと同じジョブをその場で実行し、`make stop` は両サービスを停止し、`make restart` は配置済みのQuadlet定義を `daemon-reload` で再読み込みし、両サービスを再起動する。リポジトリで変更した定義をVPSの配置先へ反映するときは `make deploy` を使う。バックアップタイマーはサービスの停止中も有効。
 
 ### 13.2 Makefile全文
 
@@ -710,7 +710,7 @@ help:
 	  'make deploy         Install Quadlet units and start or restart services' \
 	  'make status         Check service and container status' \
 	  'make stop           Stop both services' \
-	  'make restart        Restart both services' \
+	  'make restart        Reload installed Quadlet definitions and restart both services' \
 	  'make logs           Show recent logs from both containers' \
 	  'make rotate-tls     Replace the Origin CA pair from TLS_CERT and TLS_KEY, then restart ExtendDB' \
 	  'make backup-enable  Install the backup job, run it once, and enable its timer' \
@@ -777,6 +777,7 @@ stop:
 	$(systemctl) stop $(services)
 
 restart:
+	$(systemctl) daemon-reload
 	$(systemctl) restart $(services)
 
 logs:
