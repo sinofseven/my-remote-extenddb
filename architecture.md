@@ -213,7 +213,7 @@ make secrets \
     TUNNEL_TOKEN_FILE=/absolute/path/to/tunnel_token
 ```
 
-`make prepare` はlingerを有効にして永続ディレクトリを作成する。`make secrets` はファイルの内容を標準入力から渡し、未登録のsecretを `svc-extenddb` のRootless Podmanに登録する。登録済みのsecretはそのまま使用する。
+`make prepare` はlingerを有効にし、`user@<UID>.service` の起動を待ってから永続ディレクトリを作成する。Makefile内のPodmanは、`svc-extenddb` に切り替えたあと、そのホームディレクトリから実行する。管理ユーザーのリポジトリをサービスユーザーに公開する必要はない。`make secrets` はファイルの内容を標準入力から渡し、未登録のsecretを `svc-extenddb` のRootless Podmanに登録する。登録済みのsecretはそのまま使用する。
 
 `file` ドライバーはsecretをPodmanのストアにファイルとして保存する。保存時に暗号化しないため、ストアはユーザー分離とアクセス権限で保護し、復元用の元ファイルは暗号化して保管する。
 
@@ -690,7 +690,8 @@ service_uid = $$(id -u $(service_user))
 quadlet_dir = /etc/containers/systemd/users/$(service_uid)
 user_unit_dir := $(service_home)/.config/systemd/user
 
-podman = sudo -H -u $(service_user) env XDG_RUNTIME_DIR=/run/user/$(service_uid) podman
+podman = sudo -H -u $(service_user) /bin/sh -c 'cd "$$1" && shift && exec "$$@"' sh \
+  "$(service_home)" env XDG_RUNTIME_DIR=/run/user/$(service_uid) podman
 systemctl = sudo systemctl --user --machine=$(service_user)@.host
 extenddb_image = $(shell sed -n 's/^Image=//p' quadlet/extenddb-app.container)
 services := extenddb-app.service extenddb-cloudflared.service
@@ -725,6 +726,7 @@ create-user:
 
 prepare:
 	sudo loginctl enable-linger $(service_user)
+	sudo systemctl start user@$(service_uid).service
 	sudo install -d -o $(service_user) -g $(service_user) -m 0700 $(base) $(base)/data
 	$(podman) unshare mkdir -p -m 0700 $(base)/data/config $(base)/data/sqlite
 	$(podman) unshare chown 65532:65532 $(base)/data/config $(base)/data/sqlite
