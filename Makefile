@@ -13,14 +13,16 @@ systemctl = sudo systemctl --user --machine=$(service_user)@.host
 extenddb_image = $(shell sed -n 's/^Image=//p' quadlet/extenddb-app.container)
 services := extenddb-app.service extenddb-cloudflared.service
 
-export TLS_CERT TLS_KEY TUNNEL_TOKEN_FILE
+ORIGIN_CA_FILE ?= origin-ca-ecc.pem
+export TLS_CERT TLS_KEY TUNNEL_TOKEN_FILE ORIGIN_CA_FILE
 
-.PHONY: help create-user prepare secrets init edit-config deploy status stop restart logs rotate-tls backup-enable backup-disable backup
+.PHONY: help create-user prepare download-origin-ca secrets init edit-config deploy status stop restart logs rotate-tls backup-enable backup-disable backup
 
 help:
 	@printf '%s\n' \
 	  'make create-user    Create the service user if it does not exist' \
 	  'make prepare        Enable linger and prepare data directories' \
+	  'make download-origin-ca  Download and install the Cloudflare Origin ECC root CA' \
 	  'make secrets        Register missing Podman secrets from TLS_CERT, TLS_KEY, TUNNEL_TOKEN_FILE' \
 	  'make init           Initialize a new SQLite deployment' \
 	  'make edit-config    Edit the generated ExtendDB config' \
@@ -47,6 +49,19 @@ prepare:
 	sudo install -d -o $(service_user) -g $(service_user) -m 0700 $(base) $(base)/data
 	$(podman) unshare mkdir -p -m 0700 $(base)/data/config $(base)/data/sqlite
 	$(podman) unshare chown 65532:65532 $(base)/data/config $(base)/data/sqlite
+
+download-origin-ca:
+	@set -eu; \
+	test -n "$$ORIGIN_CA_FILE"; \
+	test ! -d "$$ORIGIN_CA_FILE"; \
+	temp=$$(mktemp -- "$$ORIGIN_CA_FILE.XXXXXX"); \
+	trap 'rm -f -- "$$temp"' EXIT; \
+	curl --fail --silent --show-error --location --proto '=https' \
+	  --output "$$temp" https://developers.cloudflare.com/ssl/static/origin_ca_ecc_root.pem; \
+	openssl x509 -in "$$temp" -noout; \
+	mv -- "$$temp" "$$ORIGIN_CA_FILE"; \
+	sudo install -o root -g root -m 0644 -- "$$ORIGIN_CA_FILE" "$(base)/data/config/origin-ca-ecc.pem"; \
+	printf 'Installed Cloudflare Origin ECC root CA at %s\n' "$(base)/data/config/origin-ca-ecc.pem"
 
 # Podman 4.9 requires a pipe when reading secret data from stdin.
 secrets rotate-tls: SHELL := /bin/bash

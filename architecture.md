@@ -153,6 +153,57 @@ podman-extenddb unshare cat /proc/self/uid_map
 podman-extenddb unshare cat /proc/self/gid_map
 ```
 
+#### ExtendDB CLIを実行する
+
+VPSの管理ユーザーで、`make prepare` の後にリポジトリルートから次を実行する。Cloudflare Origin ECCのルートCAを取得し、コンテナにマウントされる設定ディレクトリへ配置する。
+
+```fish
+make download-origin-ca
+```
+
+次の関数を管理ユーザーの `~/.config/fish/config.fish` に追加する。内部ホスト名は稼働中のQuadletで `--network-alias` に指定した実際の名前に置き換える。ルートCAをPodman secretとして別途マウントしている場合は、`ca_path` をそのマウント先に変更する。
+
+```fish
+function extenddb --description 'Run the ExtendDB CLI in the running container'
+    set -l service_uid (id -u svc-extenddb); or return
+    set -l runtime_dir /run/user/$service_uid
+    set -l exec_opts --interactive
+    set -l sudo_opts -H -u svc-extenddb
+
+    if isatty stdin; and isatty stdout
+        set -a exec_opts --tty
+    end
+
+    if test "$argv[1]" = manage
+        set -l endpoint https://internal.extenddb.vps.example.com:18443
+        set -l ca_path /var/lib/extenddb/origin-ca-ecc.pem
+        set -a exec_opts --env EXTENDDB__SERVER__TLS__CERT_PATH=$ca_path
+
+        if set -q EXTENDDB_PASSWORD[1]; and test -n "$EXTENDDB_PASSWORD"
+            set -a sudo_opts --preserve-env=EXTENDDB_PASSWORD
+            set -a exec_opts --env EXTENDDB_PASSWORD
+        end
+
+        set argv manage --config /var/lib/extenddb/extenddb.toml \
+            --endpoint $endpoint $argv[2..-1]
+    end
+
+    sudo $sudo_opts /bin/sh -c 'cd "$HOME" && exec "$@"' sh \
+        env XDG_RUNTIME_DIR=$runtime_dir \
+        podman exec $exec_opts extenddb /usr/local/bin/extenddb $argv
+end
+```
+
+`manage` に渡すパスワードは、echoを無効にした入力からブロック内の環境変数に設定する。CAの上書きはCLIプロセスにだけ適用する。 [ExtendDB 1.1.0の管理CLI実装](https://github.com/ExtendDB/extenddb/blob/v1.1.0/crates/app/src/manage_http.rs)
+
+```fish
+source ~/.config/fish/config.fish
+begin
+    read --silent --local --export --prompt-str 'ExtendDB admin password: ' EXTENDDB_PASSWORD
+    and extenddb manage --user admin list-accounts
+end
+```
+
 ### ファイル構成案
 
 ```text
@@ -198,6 +249,12 @@ Cloudflareの対象ゾーンで **SSL/TLS → Origin Server → Create Certifica
 Workers VPC用の内部ホスト名はPodmanネットワーク内のエイリアスで解決する。公開DNSに登録するのはAWS CLI・外部Boto3用のホスト名だけとする。秘密鍵は暗号化した保管場所に保存し、証明書の有効期限と更新手順を管理する。
 
 Workers VPCは2026-02-13からOrigin CAをサポートしている。VPC ServiceのTLS設定は `verify_full` のままとし、独自CAの追加登録は不要。AWS CLIと外部Boto3はCloudflareのEdge証明書を標準のCAバンドルで検証する。
+
+管理CLIがExtendDBへ直接HTTPS接続する場合は、Cloudflare Origin ECCのルートCAを信頼元に指定する。公式のPEMは `make download-origin-ca` で取得し、VPSの `/home/svc-extenddb/extenddb/data/config/origin-ca-ecc.pem` に配置する。ダウンロードしたファイルの保存先は `ORIGIN_CA_FILE` で変更できる。既定値は `origin-ca-ecc.pem`。 [Cloudflare Origin CAのルート証明書](https://developers.cloudflare.com/ssl/origin-configuration/origin-ca/troubleshooting/#the-issuer-of-this-certificate-could-not-be-found)
+
+```fish
+make download-origin-ca ORIGIN_CA_FILE=/absolute/path/to/origin-ca-ecc.pem
+```
 
 ## 5. 初回セットアップ
 
@@ -696,14 +753,16 @@ systemctl = sudo systemctl --user --machine=$(service_user)@.host
 extenddb_image = $(shell sed -n 's/^Image=//p' quadlet/extenddb-app.container)
 services := extenddb-app.service extenddb-cloudflared.service
 
-export TLS_CERT TLS_KEY TUNNEL_TOKEN_FILE
+ORIGIN_CA_FILE ?= origin-ca-ecc.pem
+export TLS_CERT TLS_KEY TUNNEL_TOKEN_FILE ORIGIN_CA_FILE
 
-.PHONY: help create-user prepare secrets init edit-config deploy status stop restart logs rotate-tls backup-enable backup-disable backup
+.PHONY: help create-user prepare download-origin-ca secrets init edit-config deploy status stop restart logs rotate-tls backup-enable backup-disable backup
 
 help:
 	@printf '%s\n' \
 	  'make create-user    Create the service user if it does not exist' \
 	  'make prepare        Enable linger and prepare data directories' \
+	  'make download-origin-ca  Download and install the Cloudflare Origin ECC root CA' \
 	  'make secrets        Register missing Podman secrets from TLS_CERT, TLS_KEY, TUNNEL_TOKEN_FILE' \
 	  'make init           Initialize a new SQLite deployment' \
 	  'make edit-config    Edit the generated ExtendDB config' \
@@ -730,6 +789,19 @@ prepare:
 	sudo install -d -o $(service_user) -g $(service_user) -m 0700 $(base) $(base)/data
 	$(podman) unshare mkdir -p -m 0700 $(base)/data/config $(base)/data/sqlite
 	$(podman) unshare chown 65532:65532 $(base)/data/config $(base)/data/sqlite
+
+download-origin-ca:
+	@set -eu; \
+	test -n "$$ORIGIN_CA_FILE"; \
+	test ! -d "$$ORIGIN_CA_FILE"; \
+	temp=$$(mktemp -- "$$ORIGIN_CA_FILE.XXXXXX"); \
+	trap 'rm -f -- "$$temp"' EXIT; \
+	curl --fail --silent --show-error --location --proto '=https' \
+	  --output "$$temp" https://developers.cloudflare.com/ssl/static/origin_ca_ecc_root.pem; \
+	openssl x509 -in "$$temp" -noout; \
+	mv -- "$$temp" "$$ORIGIN_CA_FILE"; \
+	sudo install -o root -g root -m 0644 -- "$$ORIGIN_CA_FILE" "$(base)/data/config/origin-ca-ecc.pem"; \
+	printf 'Installed Cloudflare Origin ECC root CA at %s\n' "$(base)/data/config/origin-ca-ecc.pem"
 
 # Podman 4.9 requires a pipe when reading secret data from stdin.
 secrets rotate-tls: SHELL := /bin/bash
