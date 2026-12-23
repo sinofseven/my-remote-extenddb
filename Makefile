@@ -3,6 +3,7 @@
 service_user := svc-extenddb
 service_home := /home/$(service_user)
 base := $(service_home)/extenddb
+backup_reader := $(shell id -u)
 service_uid = $$(id -u $(service_user))
 quadlet_dir = /etc/containers/systemd/users/$(service_uid)
 user_unit_dir := $(service_home)/.config/systemd/user
@@ -156,10 +157,13 @@ rotate-tls:
 	exit 1
 
 backup-enable: backup/backup.sh quadlet/extenddb-backup.service quadlet/extenddb-backup.timer
-	test -x /usr/bin/sqlite3
+	@test -x /usr/bin/sqlite3 && test -x /usr/bin/setfacl || { echo 'Run: sudo apt install sqlite3 acl' >&2; exit 1; }
+	@test "$(backup_reader)" -gt 0 || { echo 'Run make backup-enable without sudo' >&2; exit 1; }
+	sudo -H -u $(service_user) setfacl -m u:$(backup_reader):--x $(service_home) $(base) $(base)/data
+	sudo -H -u $(service_user) /bin/sh -s -- $(backup_reader) --grant-existing < backup/backup.sh
 	sudo install -o root -g root -m 0644 backup/backup.sh $(base)/backup.sh
 	sudo -H -u $(service_user) mkdir -p $(user_unit_dir)
-	sudo -H -u $(service_user) tee $(user_unit_dir)/extenddb-backup.service < quadlet/extenddb-backup.service >/dev/null
+	sed 's/@READER_UID@/$(backup_reader)/g' quadlet/extenddb-backup.service | sudo -H -u $(service_user) tee $(user_unit_dir)/extenddb-backup.service >/dev/null
 	sudo -H -u $(service_user) tee $(user_unit_dir)/extenddb-backup.timer < quadlet/extenddb-backup.timer >/dev/null
 	$(systemctl) daemon-reload
 	$(systemctl) start extenddb-backup.service

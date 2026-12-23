@@ -645,11 +645,23 @@ Tunnel Tokenとアクセスキーは定期更新する。Tunnel TokenのPodman s
 
 `svc-extenddb` のsystemdユーザータイマーで、ホスト時刻の毎日03:00に実行する。1回の実行で `extenddb.sqlite` と `extenddb.toml` を同じ世代ディレクトリに保存する。SQLite CLIの `.backup` を使用するため、ExtendDBは稼働したままでよい。Podman secretの証明書・秘密鍵・Tunnel Tokenは対象外とし、別環境での復元時はセクション5.1の手順で用意する。
 
-VPSに `sqlite3` パッケージをインストールし、`make backup-enable` を実行する。`backup/backup.sh` と `quadlet/` のバックアップ用ユーザーunitを配置し、初回バックアップに成功したらタイマーを有効化する。ジョブは `podman unshare` 内で実行し、コンテナUIDが所有するファイルにアクセスする。
+VPSでバックアップを読む管理ユーザー（例 `ubuntu`）としてリポジトリルートで実行する。既存環境でも同じ手順で更新できる。`make` 自体には `sudo` を付けない。
 
 ```fish
+sudo apt update
+sudo apt install -y sqlite3 acl
 make backup-enable
 ```
+
+`make backup-enable` は実行ユーザーのUIDをユーザーunitの `@READER_UID@` に埋め込み、バックアップスクリプトとunitを配置する。初回バックアップに成功したらタイマーを有効化する。SQLiteとTOMLの取得には `podman unshare` を使い、読み取り用ACLはホスト側の `svc-extenddb` が設定する。
+
+管理ユーザーには親ディレクトリの通過、`backups/` と各世代の一覧表示・通過、両ファイルの読み取りを許可する。既存世代と今後の手動・定期バックアップが対象となる。稼働中の `data/sqlite/` と `data/config/` の権限は変更しない。次のコマンドで `sudo` なしで確認できる。
+
+```fish
+ls -lhR /home/svc-extenddb/extenddb/data/backups/
+```
+
+`make prepare` を再実行すると親ディレクトリの権限が再設定されるため、同じ管理ユーザーで `make backup-enable` を再実行する。別ユーザーでの再設定やタイマーの停止では、既存のACLは削除されない。
 
 定期実行を停止するには `make backup-disable` を使う。タイマーを停止・無効化した後も、実行中のバックアップは完了まで続き、`make backup` で手動実行できる。
 
@@ -662,15 +674,38 @@ make backup-enable
 set -eu
 umask 077
 
+reader=${1:?Missing backup reader UID}
 data=/home/svc-extenddb/extenddb/data
 backups=$data/backups
 mkdir -p "$backups"
+
+grant_read() {
+    for file in "$1/extenddb.sqlite" "$1/extenddb.toml"; do
+        if [ ! -f "$file" ] || [ -L "$file" ]; then
+            echo "Invalid backup file: $file" >&2
+            exit 1
+        fi
+    done
+    setfacl -m "u:$reader:r--" "$1/extenddb.sqlite" "$1/extenddb.toml"
+    setfacl -m "u:$reader:r-x" "$1"
+}
+
+if [ "${2:-}" = --grant-existing ]; then
+    setfacl -m "u:$reader:r-x" "$backups"
+    for generation in "$backups"/????????T??????Z-??????; do
+        [ -d "$generation" ] && [ ! -L "$generation" ] || continue
+        grant_read "$generation"
+    done
+    exit 0
+fi
+
 stage=$(mktemp -d "$backups/.backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 
-/usr/bin/sqlite3 -batch -bail -readonly -cmd '.timeout 5000' \
+/usr/bin/podman unshare /usr/bin/sqlite3 -batch -bail -readonly -cmd '.timeout 5000' \
     "$data/sqlite/extenddb.sqlite" ".backup '$stage/extenddb.sqlite'"
-cp -- "$data/config/extenddb.toml" "$stage/extenddb.toml"
+/usr/bin/podman unshare cp -- "$data/config/extenddb.toml" "$stage/extenddb.toml"
+grant_read "$stage"
 mv -T -- "$stage" "$backups/${stage##*/.backup-}"
 trap - EXIT
 ```
@@ -683,7 +718,7 @@ Description=Back up ExtendDB SQLite and configuration
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/podman unshare /bin/sh /home/svc-extenddb/extenddb/backup.sh
+ExecStart=/bin/sh /home/svc-extenddb/extenddb/backup.sh @READER_UID@
 ```
 
 #### `quadlet/extenddb-backup.timer`
@@ -728,6 +763,7 @@ make rotate-tls \
 - [ ] Conditional Putなど実際に使用するAPIをSQLiteバックエンドで検証する。
 - [ ] ExtendDBサービスの再起動後にテーブルとデータが保持される。
 - [ ] VPS再起動後、SSHログインなしでQuadletが正常起動する。
+- [ ] 管理ユーザーが `sudo` なしで既存世代と新規世代の両ファイルをコピーでき、元のファイルと世代ディレクトリには書き込めない。
 - [ ] 定期ジョブで同じ世代にSQLiteと `extenddb.toml` が保存され、その世代から別環境へ復元できる。
 - [ ] 証明書やTokenの更新とコンテナ再作成が問題なく実施できる。
 
@@ -776,6 +812,7 @@ VPSの管理ユーザーが、リポジトリルートから `make` でExtendDB�
 service_user := svc-extenddb
 service_home := /home/$(service_user)
 base := $(service_home)/extenddb
+backup_reader := $(shell id -u)
 service_uid = $$(id -u $(service_user))
 quadlet_dir = /etc/containers/systemd/users/$(service_uid)
 user_unit_dir := $(service_home)/.config/systemd/user
@@ -929,10 +966,13 @@ rotate-tls:
 	exit 1
 
 backup-enable: backup/backup.sh quadlet/extenddb-backup.service quadlet/extenddb-backup.timer
-	test -x /usr/bin/sqlite3
+	@test -x /usr/bin/sqlite3 && test -x /usr/bin/setfacl || { echo 'Run: sudo apt install sqlite3 acl' >&2; exit 1; }
+	@test "$(backup_reader)" -gt 0 || { echo 'Run make backup-enable without sudo' >&2; exit 1; }
+	sudo -H -u $(service_user) setfacl -m u:$(backup_reader):--x $(service_home) $(base) $(base)/data
+	sudo -H -u $(service_user) /bin/sh -s -- $(backup_reader) --grant-existing < backup/backup.sh
 	sudo install -o root -g root -m 0644 backup/backup.sh $(base)/backup.sh
 	sudo -H -u $(service_user) mkdir -p $(user_unit_dir)
-	sudo -H -u $(service_user) tee $(user_unit_dir)/extenddb-backup.service < quadlet/extenddb-backup.service >/dev/null
+	sed 's/@READER_UID@/$(backup_reader)/g' quadlet/extenddb-backup.service | sudo -H -u $(service_user) tee $(user_unit_dir)/extenddb-backup.service >/dev/null
 	sudo -H -u $(service_user) tee $(user_unit_dir)/extenddb-backup.timer < quadlet/extenddb-backup.timer >/dev/null
 	$(systemctl) daemon-reload
 	$(systemctl) start extenddb-backup.service
