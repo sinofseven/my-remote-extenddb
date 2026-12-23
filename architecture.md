@@ -161,7 +161,7 @@ VPSの管理ユーザーで、`make prepare` の後にリポジトリルート�
 make download-origin-ca
 ```
 
-次の関数を管理ユーザーの `~/.config/fish/config.fish` に追加する。内部ホスト名は稼働中のQuadletで `--network-alias` に指定した実際の名前に置き換える。ルートCAをPodman secretとして別途マウントしている場合は、`ca_path` をそのマウント先に変更する。
+次の関数を管理ユーザーの `~/.config/fish/config.fish` に追加する。同じファイルで `set -g EXTENDDB_MANAGE_HOST <内部ホスト名>` を設定する。内部ホスト名には、稼働中のQuadletで `--network-alias` に指定した実際の名前を使う。ルートCAをPodman secretとして別途マウントしている場合は、`ca_path` をそのマウント先に変更する。
 
 ```fish
 function extenddb --description 'Run the ExtendDB CLI in the running container'
@@ -175,14 +175,29 @@ function extenddb --description 'Run the ExtendDB CLI in the running container'
     end
 
     if test "$argv[1]" = manage
-        set -l endpoint https://internal.extenddb.vps.example.com:18443
+        and not contains -- --help $argv
+        and not contains -- -h $argv
+        and not test "$argv[2]" = help
+        if not set -q EXTENDDB_MANAGE_HOST[1]; or test -z "$EXTENDDB_MANAGE_HOST"
+            printf '%s\n' 'Set EXTENDDB_MANAGE_HOST to the deployed Quadlet network alias.' >&2
+            return 2
+        end
+        set -l endpoint "https://$EXTENDDB_MANAGE_HOST:18443"
         set -l ca_path /var/lib/extenddb/origin-ca-ecc.pem
         set -a exec_opts --env EXTENDDB__SERVER__TLS__CERT_PATH=$ca_path
 
-        if set -q EXTENDDB_PASSWORD[1]; and test -n "$EXTENDDB_PASSWORD"
-            set -a sudo_opts --preserve-env=EXTENDDB_PASSWORD
-            set -a exec_opts --env EXTENDDB_PASSWORD
+        if not set -q EXTENDDB_PASSWORD[1]; or test -z "$EXTENDDB_PASSWORD"
+            if not isatty stdin
+                printf '%s\n' 'Set EXTENDDB_PASSWORD for non-interactive use.' >&2
+                return 2
+            end
+            read --silent --function --export --prompt-str 'ExtendDB admin password: ' EXTENDDB_PASSWORD; or return
+            test -n "$EXTENDDB_PASSWORD"; or return 2
+        else
+            set -fx EXTENDDB_PASSWORD "$EXTENDDB_PASSWORD"
         end
+        set -a sudo_opts --preserve-env=EXTENDDB_PASSWORD
+        set -a exec_opts --env EXTENDDB_PASSWORD
 
         set argv manage --config /var/lib/extenddb/extenddb.toml \
             --endpoint $endpoint $argv[2..-1]
@@ -194,14 +209,11 @@ function extenddb --description 'Run the ExtendDB CLI in the running container'
 end
 ```
 
-`manage` に渡すパスワードは、echoを無効にした入力からブロック内の環境変数に設定する。CAの上書きはCLIプロセスにだけ適用する。 [ExtendDB 1.1.0の管理CLI実装](https://github.com/ExtendDB/extenddb/blob/v1.1.0/crates/app/src/manage_http.rs)
+`manage` はパスワードが未設定なら非表示入力を求め、関数内の環境変数として子プロセスに渡す。非対話実行では `EXTENDDB_PASSWORD` をあらかじめ設定する。CAの上書きはCLIプロセスにだけ適用する。 [ExtendDB 1.1.0の管理CLI実装](https://github.com/ExtendDB/extenddb/blob/v1.1.0/crates/app/src/manage_http.rs)
 
 ```fish
 source ~/.config/fish/config.fish
-begin
-    read --silent --local --export --prompt-str 'ExtendDB admin password: ' EXTENDDB_PASSWORD
-    and extenddb manage --user admin list-accounts
-end
+extenddb manage --user admin list-accounts
 ```
 
 ### ファイル構成案
@@ -300,7 +312,7 @@ key_path = "/var/lib/extenddb/.extenddb/tls/key.pem"
 path = "/var/lib/extenddb-sqlite/extenddb.sqlite"
 ```
 
-待受先は `0.0.0.0:18443`。初期化が完了したらセクション9の手順で起動する。管理用のアカウント、IAMユーザー、最小権限のポリシー、アクセスキーは公式Getting Startedの手順で発行する。
+待受先は `0.0.0.0:18443`。ExtendDB 1.1.0の `init` にはリージョン引数がないため、`make init` が初期化直後にTOMLの `[server].region` を `ap-northeast-1` に設定する。 [ExtendDB 1.1.0の設定生成処理](https://github.com/ExtendDB/extenddb/blob/v1.1.0/crates/app/src/init_helpers.rs)初期化が完了したらセクション9の手順で起動する。管理用のアカウント、IAMユーザー、最小権限のポリシー、アクセスキーは公式Getting Startedの手順で発行する。
 
 Rootless PodmanでExtendDB 1.1.0を使用し、検証用ECC証明書と一時ボリュームを使って確認した。初期化用と稼働用の両コンテナを `podman run` で実行し、TOMLを編集せずに、証明書とホスト名の検証を有効にしたHTTPSの `/health` が `healthy` を返した。VPSのホストディレクトリをバインドマウントする構成とQuadletでの起動は実機未検証。
 
@@ -358,14 +370,35 @@ AWS CLIと外部Boto3向けに、Cloudflareで管理しているドメインにH
 
 ExtendDBのみが接続対象なので、固定ホスト・ポートに限定できるVPC Serviceを優先する。
 
-| VPC Service設定 | 値 |
+Cloudflareダッシュボードの **Workers VPC → Services → Create** を開き、以下の値を指定する。 [Cloudflare Workers VPCの作成手順](https://developers.cloudflare.com/workers-vpc/get-started/#3-create-a-vpc-service)
+
+| VPC Serviceの入力項目 | この構成で指定する値 |
 |---|---|
 | Service name | `extenddb` |
-| Tunnel | ExtendDBへ到達できるTunnel |
-| Host | `internal.extenddb.vps.example.com` |
-| Service type | HTTP（HTTPSで接続） |
-| HTTPS port | 18443 |
-| TLS verification | Full verification (`verify_full`) |
+| Tunnel | 同じCloudflareアカウントで稼働中のExtendDB用Tunnelを選ぶ |
+| Host or IP address | `internal.extenddb.vps.example.com`。スキーム、ポート、パスを付けず、実環境のQuadletのネットワークエイリアスと揃える |
+| Service type（表示される場合） | **HTTP**。HTTPSの接続先もこの種別で設定する |
+| Ports | **Use default ports** をオフにし、カスタムポートを選ぶ |
+| HTTP port | 空欄。平文HTTPは使わない |
+| HTTPS port | `18443` |
+| DNS Resolver | **Use tunnel as resolver**。VPS側のcloudflaredがPodmanネットワーク内の名前を解決する |
+| Custom resolver IP | 空欄。**Custom resolver** を選んだ場合だけ入力する項目 |
+| TLS certificate verification | **Full verification**（`verify_full`） |
+| Custom certificate authority | 未選択。Workers VPCはCloudflare Origin CAを信頼する |
+| Client certificate | 未選択。ExtendDBへの接続でmTLSを使う場合だけ指定する |
+
+**Create service** が無効のままなら、TunnelとDNS Resolverの選択、ホスト欄の書式、カスタムポート欄のエラーを確認する。Tunnelが選べない場合は、アカウントと権限（**Connectivity Directory Admin**）を確認する。画面がHTTPポートの入力を求める場合は、WranglerでHTTPSポートだけを指定して作成できる。 [VPC ServiceのポートとTLS設定](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) · [必要な権限](https://developers.cloudflare.com/workers-vpc/get-started/#required-roles)
+
+```bash
+npx wrangler vpc service create extenddb \
+  --type http \
+  --tunnel-id '<TUNNEL_UUID>' \
+  --hostname internal.extenddb.vps.example.com \
+  --https-port 18443 \
+  --cert-verification-mode verify_full
+```
+
+作成後に表示される **Service ID** を、以下の `service_id` に指定する。
 
 `wrangler.jsonc` の抜粋：
 
@@ -470,7 +503,7 @@ cli_legacy_plugin_path = /absolute/path/to/extenddb-aws/plugins
 extenddb_access = extenddb_access
 
 [profile extenddb]
-region = us-east-1
+region = ap-northeast-1
 output = json
 services = extenddb-services
 
@@ -508,7 +541,7 @@ import boto3
 client = boto3.client(
     "dynamodb",
     endpoint_url="https://extenddb.vps.example.com",
-    region_name="us-east-1",
+    region_name="ap-northeast-1",
     aws_access_key_id=os.environ["EXTENDDB_ACCESS_KEY_ID"],
     aws_secret_access_key=os.environ["EXTENDDB_SECRET_ACCESS_KEY"],
 )
@@ -830,6 +863,9 @@ init: quadlet/extenddb-app.container
 	  --secret extenddb_tls_key,type=mount,target=/var/lib/extenddb/.extenddb/tls/key.pem,uid=65532,gid=65532,mode=0400 \
 	  $(extenddb_image) init --backend sqlite --bind-addr 0.0.0.0 \
 	  --sqlite-path /var/lib/extenddb-sqlite/extenddb.sqlite
+	sudo sed -i '/^\[server\]$$/,/^\[/s/^# region = "us-east-1"/region = "ap-northeast-1"/' \
+	  $(base)/data/config/extenddb.toml
+	@sudo grep -q '^region = "ap-northeast-1"' $(base)/data/config/extenddb.toml
 
 edit-config:
 	sudoedit $(base)/data/config/extenddb.toml
