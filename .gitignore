@@ -3,3 +3,4 @@ cloudflared-private-dns-test.md
 trial/
 backup-archives
 tmp/
+.vscode/
